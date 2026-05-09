@@ -20,6 +20,9 @@ import top.tangyh.lamp.generator.entity.DefGenTable;
 import top.tangyh.lamp.generator.service.DefGenTableService;
 import top.tangyh.lamp.generator.vo.save.ProjectGeneratorVO;
 
+import java.util.HashMap;
+import java.util.Map;
+
 
 /**
  * <p>
@@ -57,9 +60,18 @@ public class DefGenProjectController implements DownloadController<Long, DefGenT
         return R.success(defGenTableService.getDef());
     }
 
-    @PostMapping("/anno/getProperties")
-    public R<Object> getProperties() {
-        return R.success(System.getProperties());
+    @PostMapping("/getProperties")
+    public R<Map<String, String>> getProperties() {
+        // Previously returned the full System.getProperties() including
+        // user.dir/user.home/java.class.path and any custom -D flags. The
+        // endpoint also previously sat under /anno/, which exempted it from
+        // the lamp boot-mode login check. Reduced to a small allowlist that
+        // the front-end actually needs, and moved off /anno/.
+        Map<String, String> safe = new HashMap<>();
+        for (String key : new String[]{"java.version", "java.vendor", "os.name"}) {
+            safe.put(key, System.getProperty(key));
+        }
+        return R.success(safe);
     }
 
 
