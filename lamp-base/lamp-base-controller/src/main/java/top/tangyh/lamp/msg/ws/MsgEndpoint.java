@@ -3,6 +3,7 @@ package top.tangyh.lamp.msg.ws;
 import cn.hutool.core.map.MapUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import jakarta.websocket.CloseReason;
 import jakarta.websocket.OnClose;
 import jakarta.websocket.OnError;
 import jakarta.websocket.OnMessage;
@@ -32,11 +33,27 @@ import java.util.Map;
  * @author zuihou
  * @date 2021/8/4 23:47
  */
-@ServerEndpoint("/anno/myMsg/{principal}")
+@ServerEndpoint(value = "/anno/myMsg/{principal}", configurator = SaTokenWsConfigurator.class)
 @Component
 @Slf4j
 public class MsgEndpoint {
 
+    /**
+     * Resolve the authenticated employeeId stamped on the WebSocket session by
+     * {@link SaTokenWsConfigurator#modifyHandshake}. Returns {@code null} if no
+     * sa-token was presented at handshake time, or if the URL {@code {principal}}
+     * does not match the authenticated employeeId.
+     */
+    private static String authenticatedEmployeeId(Session session, String pathPrincipal) {
+        Object obj = session.getUserProperties().get(SaTokenWsConfigurator.AUTH_EMPLOYEE_ID);
+        if (!(obj instanceof String authEmpId) || StrUtil.isBlank(authEmpId)) {
+            return null;
+        }
+        if (StrUtil.isNotBlank(pathPrincipal) && !StrUtil.equals(pathPrincipal, authEmpId)) {
+            return null;
+        }
+        return authEmpId;
+    }
 
     /**
      * 连接成功
@@ -45,10 +62,20 @@ public class MsgEndpoint {
      */
     @OnOpen
     public void onOpen(@PathParam("principal") String principal, Session session) {
+        String employeeId = authenticatedEmployeeId(session, principal);
+        if (employeeId == null) {
+            log.warn("ws auth-failure: principal={}, sessionId={}", principal, session.getId());
+            try {
+                session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "auth"));
+            } catch (IOException ignore) {
+                // best-effort
+            }
+            return;
+        }
         log.info("连接成功");
         WebSocketObserver observer = new WebSocketObserver(session);
         // get subject
-        WebSocketSubject subject = WebSocketSubject.Holder.getSubject(principal);
+        WebSocketSubject subject = WebSocketSubject.Holder.getSubject(employeeId);
         // register observer into subject
         subject.addObserver(observer);
     }
@@ -60,9 +87,13 @@ public class MsgEndpoint {
      */
     @OnClose
     public void onClose(@PathParam("principal") String principal, Session session) {
+        String employeeId = authenticatedEmployeeId(session, principal);
+        if (employeeId == null) {
+            return;
+        }
         log.info("连接关闭");
         // get subject
-        WebSocketSubject subject = WebSocketSubject.Holder.getSubject(principal);
+        WebSocketSubject subject = WebSocketSubject.Holder.getSubject(employeeId);
 
         // get observer
         WebSocketObserver observer = new WebSocketObserver(session);
@@ -85,12 +116,21 @@ public class MsgEndpoint {
      * @param text
      */
     @OnMessage
-    public String onMsg(@PathParam("principal") String principal, String text) {
+    public String onMsg(@PathParam("principal") String principal, Session session, String text) {
         if (StrUtil.isEmpty(text) || "ping".equals(text)) {
             return StrPool.EMPTY;
         }
-        log.info("employeeId={}, text={}", principal, text);
-        ContextUtil.setEmployeeId(principal);
+        // The handshake configurator already validates the sa-token; here we
+        // re-derive the authenticated employeeId from the session's user
+        // properties rather than trusting the URL parameter directly. If the
+        // URL {principal} does not match the authenticated employeeId, the
+        // request is dropped.
+        String employeeId = authenticatedEmployeeId(session, principal);
+        if (employeeId == null) {
+            return StrPool.EMPTY;
+        }
+        log.info("employeeId={}, text={}", employeeId, text);
+        ContextUtil.setEmployeeId(employeeId);
 
         PageParams<ExtendNotice> params = new PageParams<>(1, 10);
         ExtendNoticeService superService = SpringUtils.getBean(ExtendNoticeService.class);
